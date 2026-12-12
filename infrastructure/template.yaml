@@ -1,0 +1,128 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: AIOps order processing demonstration
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  WorkerCount:
+    Type: Number
+    Default: 1
+    AllowedValues: [1, 2]
+  AmiId:
+    Type: AWS::EC2::Image::Id
+  WorkerProfile:
+    Type: String
+    Default: aiops-ec2-worker-role
+Resources:
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  OrderQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 60
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        maxReceiveCount: 3
+  WorkerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Outbound only order workers
+      VpcId: !Ref VpcId
+  WorkerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref AmiId
+        InstanceType: t3.micro
+        IamInstanceProfile:
+          Name: !Ref WorkerProfile
+        MetadataOptions:
+          HttpTokens: required
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            Groups: [!Ref WorkerSecurityGroup]
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -eu
+            dnf install -y python3-pip
+            python3 -m pip install boto3
+            cat > /opt/order-worker.py <<'PY'
+            import boto3, json, time
+            sqs = boto3.client('sqs', region_name='${AWS::Region}')
+            queue = '${OrderQueue}'
+            while True:
+                try:
+                    messages = sqs.receive_message(QueueUrl=queue, WaitTimeSeconds=20, MaxNumberOfMessages=1).get('Messages', [])
+                    for msg in messages:
+                        try:
+                            order = json.loads(msg['Body'])
+                            time.sleep(2)
+                            print('Processed', order['order_id'], flush=True)
+                            sqs.delete_message(QueueUrl=queue, ReceiptHandle=msg['ReceiptHandle'])
+                        except (ValueError, KeyError):
+                            print('Invalid order; leaving for retry', flush=True)
+                except Exception as exc:
+                    print(str(exc), flush=True)
+                    time.sleep(5)
+            PY
+            cat > /etc/systemd/system/order-worker.service <<'UNIT'
+            [Unit]
+            Description=SQS order worker
+            After=network-online.target
+            Wants=network-online.target
+            [Service]
+            ExecStart=/usr/bin/python3 /opt/order-worker.py
+            Restart=always
+            RestartSec=5
+            [Install]
+            WantedBy=multi-user.target
+            UNIT
+            systemctl daemon-reload
+            systemctl enable --now order-worker.service
+  WorkerGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      VPCZoneIdentifier: !Ref SubnetIds
+      MinSize: '1'
+      MaxSize: '2'
+      DesiredCapacity: !Ref WorkerCount
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WorkerLaunchTemplate
+        Version: !GetAtt WorkerLaunchTemplate.LatestVersionNumber
+      Tags:
+        - Key: Name
+          Value: aiops-order-worker
+          PropagateAtLaunch: true
+  BacklogAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Visible orders exceed demo backlog threshold
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt OrderQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 20
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+Outputs:
+  QueueUrl:
+    Value: !Ref OrderQueue
+  QueueName:
+    Value: !GetAtt OrderQueue.QueueName
+  WorkerGroupName:
+    Value: !Ref WorkerGroup
+  AlarmName:
+    Value: !Ref BacklogAlarm
+  DeadLetterQueueUrl:
+    Value: !Ref DeadLetterQueue
