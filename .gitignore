@@ -10,3 +10,5 @@ __pycache__/
 outputs/
 
 demo_results.txt
+
+demo_full_results.txt
