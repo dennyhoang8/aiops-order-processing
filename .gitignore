@@ -1,0 +1,10 @@
+.env
+.env.*
+.aws/
+*.pem
+*.key
+credentials*
+*accessKeys.csv
+__pycache__/
+.venv/
+outputs/
