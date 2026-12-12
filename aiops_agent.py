@@ -1,4 +1,4 @@
-import argparse
+﻿import argparse
 import json
 import urllib.request
 from pathlib import Path
@@ -21,6 +21,15 @@ def main():
     group = session.client('autoscaling').describe_auto_scaling_groups(AutoScalingGroupNames=[outputs['WorkerGroupName']])['AutoScalingGroups'][0]
     data = {'waiting': int(sqs['ApproximateNumberOfMessages']), 'in_progress': int(sqs['ApproximateNumberOfMessagesNotVisible']), 'alarm': alarm['StateValue'], 'threshold': alarm['Threshold'], 'desired_workers': group['DesiredCapacity'], 'max_workers': group['MaxSize']}
     print('LIVE AWS DATA\n' + json.dumps(data, indent=2))
+    if not (
+        data['alarm'] == 'ALARM'
+        and data['waiting'] > data['threshold']
+        and data['desired_workers'] == 1
+        and data['max_workers'] >= 2
+    ):
+        print('No infrastructure change needed.')
+        return
+
     allowed = min(2, data['max_workers'])
     prompt = ('Analyze this AWS snapshot: ' + json.dumps(data) + '. Return JSON with root_cause (string), desired_workers (integer), explanation (string). Recommend 2 only if alarm is ALARM, waiting exceeds threshold, current desired is 1 and max permits 2. Otherwise retain current desired. Never change maximum capacity. Human approval is required. Do not invent metrics.')
     request = urllib.request.Request('http://localhost:11434/api/generate', data=json.dumps({'model':'qwen2.5:3b','prompt':prompt,'stream':False,'format':'json','options':{'temperature':0}}).encode(), headers={'Content-Type':'application/json'})
@@ -49,3 +58,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
