@@ -1,0 +1,73 @@
+﻿name: Approved AWS Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: "Type APPROVE to authorize deployment"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: production-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && inputs.approval == 'APPROVE'
+    runs-on: [self-hosted, Windows, X64]
+    environment: production
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        shell: powershell
+
+    env:
+      AWS_PROFILE: aiops
+      AWS_DEFAULT_REGION: us-east-1
+
+    steps:
+      - name: Checkout approved commit
+        uses: actions/checkout@v4
+
+      - name: Verify successful AI review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = "application/vnd.github+json"
+          }
+          $url = "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ai-review.yml/runs?head_sha=$env:COMMIT_SHA&status=success&branch=main"
+          $result = Invoke-RestMethod -Uri $url -Headers $headers
+          if ($result.total_count -lt 1) {
+            throw "No successful AI review for this commit."
+          }
+          Write-Host "Successful AI review verified."
+
+      - name: Install dependencies
+        run: py -m pip install -r requirements.txt
+
+      - name: Verify infrastructure safety
+        run: py coding_agent.py --checks-only
+
+      - name: Deploy approved infrastructure
+        run: |
+          $stack = aws cloudformation describe-stacks --stack-name aiops-order-processing --profile aiops --region us-east-1 --no-cli-pager | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $params = @($stack.Stacks[0].Parameters | ForEach-Object {
+            "$($_.ParameterKey)=$($_.ParameterValue)"
+          })
+
+          aws cloudformation deploy --template-file infrastructure/template.yaml --stack-name aiops-order-processing --parameter-overrides $params --profile aiops --region us-east-1 --no-fail-on-empty-changeset --no-cli-pager
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "Approved deployment completed."
