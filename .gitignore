@@ -8,3 +8,5 @@ credentials*
 __pycache__/
 .venv/
 outputs/
+
+demo_results.txt
