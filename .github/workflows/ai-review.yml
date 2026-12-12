@@ -1,0 +1,45 @@
+﻿name: AI Infrastructure Review
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ai-review:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        shell: powershell
+
+    env:
+      AWS_PROFILE: aiops
+      AWS_DEFAULT_REGION: us-east-1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Python
+        run: py --version
+
+      - name: Install dependencies
+        run: py -m pip install -r requirements.txt
+
+      - name: Verify Ollama connection
+        run: |
+          Invoke-RestMethod http://localhost:11434/api/tags
+
+      - name: Run AI coding agent
+        run: py coding_agent.py
+
+      - name: Validate CloudFormation
+        run: |
+          aws cloudformation validate-template --template-body file://infrastructure/template.yaml --profile aiops --region us-east-1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
